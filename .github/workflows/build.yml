@@ -1,0 +1,143 @@
+name: Build Camera NoClip
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.1'
+
+      - name: Buat source
+        run: |
+          mkdir -p src/main/java/vizko/noclip/mixin src/main/resources/assets/cameranoclip/lang
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'camera-noclip'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'fabric-loom' version '1.14-SNAPSHOT' }
+
+          version = '1.0.0'
+
+          dependencies {
+              minecraft 'com.mojang:minecraft:1.21.11'
+              mappings loom.officialMojangMappings()
+              modImplementation 'net.fabricmc:fabric-loader:0.18.1'
+              modImplementation 'net.fabricmc.fabric-api:fabric-api:0.139.4+1.21.11'
+          }
+
+          tasks.withType(JavaCompile).configureEach { options.release = 21 }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2G
+          EOF
+
+          cat > src/main/resources/fabric.mod.json <<'EOF'
+          {
+            "schemaVersion": 1,
+            "id": "cameranoclip",
+            "version": "1.0.0",
+            "name": "Camera NoClip",
+            "environment": "client",
+            "entrypoints": { "client": ["vizko.noclip.NoClipMod"] },
+            "mixins": ["cameranoclip.mixins.json"],
+            "depends": { "minecraft": "1.21.11", "fabric-api": "*" }
+          }
+          EOF
+
+          cat > src/main/resources/cameranoclip.mixins.json <<'EOF'
+          {
+            "required": true,
+            "package": "vizko.noclip.mixin",
+            "compatibilityLevel": "JAVA_21",
+            "client": ["CameraMixin"],
+            "injectors": { "defaultRequire": 1 }
+          }
+          EOF
+
+          cat > src/main/resources/assets/cameranoclip/lang/en_us.json <<'EOF'
+          {
+            "key.category.cameranoclip.main": "Camera NoClip",
+            "key.cameranoclip.toggle": "Toggle Camera NoClip"
+          }
+          EOF
+
+          cat > src/main/java/vizko/noclip/NoClipMod.java <<'EOF'
+          package vizko.noclip;
+
+          import com.mojang.blaze3d.platform.InputConstants;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.resources.Identifier;
+          import org.lwjgl.glfw.GLFW;
+
+          public class NoClipMod implements ClientModInitializer {
+              public static boolean enabled = true;
+
+              @Override
+              public void onInitializeClient() {
+                  KeyMapping.Category category = KeyMapping.Category.register(
+                          Identifier.fromNamespaceAndPath("cameranoclip", "main"));
+                  KeyMapping key = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                          "key.cameranoclip.toggle", InputConstants.Type.KEYSYM,
+                          GLFW.GLFW_KEY_N, category));
+
+                  ClientTickEvents.END_CLIENT_TICK.register(client -> {
+                      while (key.consumeClick()) {
+                          enabled = !enabled;
+                          if (client.player != null) {
+                              client.player.displayClientMessage(Component.literal(
+                                      "Camera NoClip: " + (enabled ? "ON" : "OFF")), true);
+                          }
+                      }
+                  });
+              }
+          }
+          EOF
+
+          cat > src/main/java/vizko/noclip/mixin/CameraMixin.java <<'EOF'
+          package vizko.noclip.mixin;
+
+          import net.minecraft.client.Camera;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+          import vizko.noclip.NoClipMod;
+
+          @Mixin(Camera.class)
+          public class CameraMixin {
+              @Inject(method = "getMaxZoom", at = @At("HEAD"), cancellable = true)
+              private void noclip(float distance, CallbackInfoReturnable<Float> cir) {
+                  if (NoClipMod.enabled) cir.setReturnValue(distance);
+              }
+          }
+          EOF
+
+      - run: gradle build --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: camera-noclip
+          path: build/libs/*.jar
